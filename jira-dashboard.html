@@ -998,9 +998,9 @@
       </div>
       <div class="p-6">
         <p class="text-sm text-slate-600">Người được tìm kiếm: <span id="missingLogworkPerson" class="font-semibold text-slate-800"></span></p>
-        <p id="missingLogworkMonth" class="mt-1 text-sm text-slate-600"></p>
+        <p id="missingLogworkRange" class="mt-1 text-sm text-slate-600"></p>
         <div class="mt-4 rounded-xl bg-amber-50 border border-amber-200 p-4">
-          <p class="text-sm font-medium text-amber-900">Chưa ghi nhận logwork vào các ngày làm việc sau (không tính Thứ 7, Chủ nhật):</p>
+          <p class="text-sm font-medium text-amber-900">Chưa ghi nhận logwork vào các ngày làm việc sau trong khoảng tìm kiếm (không tính Thứ 7, Chủ nhật):</p>
           <ul id="missingLogworkDates" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm text-amber-900 max-h-48 overflow-y-auto"></ul>
         </div>
         <div class="mt-6 flex flex-wrap justify-end gap-2">
@@ -2572,11 +2572,14 @@
       return actual.some(function(value) { return expected.indexOf(value) >= 0; });
     }
 
-    async function fetchMissingLogworkDates(user) {
-      var now = new Date();
-      var monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-      var startDate = toJiraDate(monthStart);
-      var endDate = toJiraDate(now);
+    async function fetchMissingLogworkDates(user, range) {
+      var startDate = String((range || {}).startDate || '');
+      var endDate = String((range || {}).endDate || '');
+      var rangeStart = parseIsoDateOnly(startDate);
+      var rangeEnd = parseIsoDateOnly(endDate);
+      if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) {
+        throw new Error('Khoảng ngày tìm kiếm không hợp lệ');
+      }
       var identifiers = [user.accountId, user.key, user.username, user.id]
         .map(function(value) { return String(value || '').trim(); })
         .filter(Boolean)
@@ -2622,12 +2625,12 @@
       }
 
       var missingDates = [];
-      for (var day = new Date(monthStart); day <= now; day.setDate(day.getDate() + 1)) {
+      for (var day = new Date(rangeStart); day <= rangeEnd; day.setDate(day.getDate() + 1)) {
         if (!isWeekday(day)) continue;
         var dayKey = toJiraDate(day);
         if (!loggedDates[dayKey]) missingDates.push(dayKey);
       }
-      return { missingDates: missingDates, month: monthStart, endDate: endDate };
+      return { missingDates: missingDates, startDate: startDate, endDate: endDate };
     }
 
     async function updateMissingLogworkAlert() {
@@ -2637,22 +2640,30 @@
       }
       var user = selectedAssignees[0];
       var userKey = getMissingLogworkUserKey(user);
-      if (!userKey || isMissingLogworkIgnored(userKey) || missingLogworkAlertShownForVisit[userKey]) {
+      var searchRange = getSelectedDateRange();
+      var projectScope = getSelectedProjectKeys().slice().sort().join(',');
+      var visitAlertKey = userKey + '|' + searchRange.startDate + '|' + searchRange.endDate + '|' + projectScope;
+      if (!userKey || isMissingLogworkIgnored(userKey) || missingLogworkAlertShownForVisit[visitAlertKey]) {
         closeMissingLogworkAlert();
         return;
       }
 
       try {
-        var result = await fetchMissingLogworkDates(user);
+        var result = await fetchMissingLogworkDates(user, searchRange);
         if (!result.missingDates.length) return;
         var personEl = document.getElementById('missingLogworkPerson');
-        var monthEl = document.getElementById('missingLogworkMonth');
+        var rangeEl = document.getElementById('missingLogworkRange');
         var datesEl = document.getElementById('missingLogworkDates');
         var modal = document.getElementById('missingLogworkModal');
-        if (!personEl || !monthEl || !datesEl || !modal) return;
+        if (!personEl || !rangeEl || !datesEl || !modal) return;
 
         personEl.textContent = user.name || user.username || user.key || user.id;
-        monthEl.textContent = 'Tháng ' + (result.month.getMonth() + 1) + '/' + result.month.getFullYear() + ' (tính đến ' + result.endDate + ')';
+        var rangeStart = parseIsoDateOnly(result.startDate);
+        var rangeEnd = parseIsoDateOnly(result.endDate);
+        var formatRangeDate = function(date) {
+          return date ? date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
+        };
+        rangeEl.textContent = 'Khoảng ngày: ' + formatRangeDate(rangeStart) + ' – ' + formatRangeDate(rangeEnd);
         datesEl.innerHTML = '';
         result.missingDates.forEach(function(dateKey) {
           var date = parseIsoDateOnly(dateKey);
@@ -2661,7 +2672,7 @@
           item.textContent = label.charAt(0).toUpperCase() + label.slice(1);
           datesEl.appendChild(item);
         });
-        missingLogworkAlertShownForVisit[userKey] = true;
+        missingLogworkAlertShownForVisit[visitAlertKey] = true;
         activeMissingLogworkUserKey = userKey;
         modal.classList.remove('hidden');
       } catch (error) {
