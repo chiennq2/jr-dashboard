@@ -1121,6 +1121,8 @@
     let activeMissingLogworkLoginKey = '';
     let missingLogworkStatusState = 'hidden';
     let missingLogworkStatusDetail = '';
+    let jiraActiveRequestCount = 0;
+    let jiraRequestWaiters = [];
 
     document.addEventListener('DOMContentLoaded', function() {
       // Scripts load async, wait for them then init
@@ -2498,18 +2500,60 @@
       };
     }
 
+    function acquireJiraRequestSlot() {
+      if (jiraActiveRequestCount < 3) {
+        jiraActiveRequestCount++;
+        return Promise.resolve();
+      }
+      return new Promise(function(resolve) { jiraRequestWaiters.push(resolve); });
+    }
+
+    function releaseJiraRequestSlot() {
+      var next = jiraRequestWaiters.shift();
+      if (next) next();
+      else jiraActiveRequestCount = Math.max(0, jiraActiveRequestCount - 1);
+    }
+
+    function getJiraRetryDelayMs(response, attempt) {
+      var retryAfter = response && response.headers && response.headers.get ? response.headers.get('Retry-After') : '';
+      if (retryAfter) {
+        var seconds = Number(retryAfter);
+        if (Number.isFinite(seconds)) return Math.min(60000, Math.max(500, seconds * 1000)) + Math.floor(Math.random() * 250);
+        var retryDate = Date.parse(retryAfter);
+        if (Number.isFinite(retryDate)) return Math.min(60000, Math.max(500, retryDate - Date.now())) + Math.floor(Math.random() * 250);
+      }
+      return Math.min(8000, 1000 * Math.pow(2, attempt)) + Math.floor(Math.random() * 250);
+    }
+
     async function jiraFetch(url) {
       var targetPath = url.startsWith('/') ? url : String(url || '').replace(JIRA_BASE, '');
-      var r = await fetch(API_BASE + targetPath, { headers: { 'Content-Type': 'application/json' } });
-      if (!r.ok && (r.status === 404 || r.status === 405)) {
-        // Local fallback when running the old node proxy server.
-        r = await fetch(LOCAL_PROXY_BASE + targetPath, { headers: { 'Content-Type': 'application/json' } });
+      var maxRateLimitRetries = 3;
+      for (var attempt = 0; attempt <= maxRateLimitRetries; attempt++) {
+        await acquireJiraRequestSlot();
+        var r;
+        var retryDelay = 0;
+        try {
+          r = await fetch(API_BASE + targetPath, { headers: { 'Content-Type': 'application/json' } });
+          if (!r.ok && (r.status === 404 || r.status === 405)) {
+            // Local fallback when running the old node proxy server.
+            r = await fetch(LOCAL_PROXY_BASE + targetPath, { headers: { 'Content-Type': 'application/json' } });
+          }
+          if (r.status === 429 && attempt < maxRateLimitRetries) retryDelay = getJiraRetryDelayMs(r, attempt);
+        } finally {
+          releaseJiraRequestSlot();
+        }
+
+        if (retryDelay) {
+          await new Promise(function(resolve) { window.setTimeout(resolve, retryDelay); });
+          continue;
+        }
+        if (!r.ok) {
+          var text = await r.text();
+          throw new Error('Jira API error ' + r.status + ': ' + text.substring(0, 200));
+        }
+        return r.json();
       }
-      if (!r.ok) {
-        var text = await r.text();
-        throw new Error('Jira API error ' + r.status + ': ' + text.substring(0, 200));
-      }
-      return r.json();
+      throw new Error('Jira API rate limit retries exhausted');
     }
 
     async function fetchAllIssues(jql) {
@@ -2765,10 +2809,12 @@
       var issuesToCheck = Object.keys(issuesByKey).map(function(key) { return issuesByKey[key]; });
       var loggedDatesByUser = {};
       checkedUsers.forEach(function(user) { loggedDatesByUser[getMissingLogworkUserKey(user)] = {}; });
-      var batchSize = 10;
+      var batchSize = 3;
       for (var bi = 0; bi < issuesToCheck.length; bi += batchSize) {
         var batch = issuesToCheck.slice(bi, bi + batchSize);
         var batchResults = await Promise.all(batch.map(function(issue) {
+          var cached = issueWorklogsByKey[issue.key];
+          if (cached && !cached.fetchError && Array.isArray(cached.worklogs)) return Promise.resolve(cached);
           return fetchIssueWorklogs(issue.key);
         }));
         batchResults.forEach(function(result) {
@@ -4095,7 +4141,7 @@
           try {
             issueWorklogsByKey[issueKey] = await fetchIssueWorklogs(issueKey);
           } catch (e) {
-            issueWorklogsByKey[issueKey] = { worklogs: [], lastLogDate: null };
+            issueWorklogsByKey[issueKey] = { worklogs: [], lastLogDate: null, fetchError: e.message || true };
           }
         }
 
