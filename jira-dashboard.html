@@ -989,6 +989,15 @@
   </main>
 
   <div id="toast" class="fixed bottom-6 right-6 bg-slate-800 text-white px-5 py-3 rounded-xl shadow-lg text-sm font-medium hidden z-50 items-center gap-2"></div>
+  <div id="missingLogworkStatus" class="hidden fixed right-5 bottom-20 z-[60] max-w-[calc(100vw-2rem)]" aria-live="polite">
+    <button id="missingLogworkStatusButton" type="button" onclick="openMissingLogworkStatus()" class="flex items-center gap-2 rounded-full border bg-white px-2.5 py-2 shadow-lg transition hover:shadow-xl">
+      <span class="relative flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-slate-800 text-white">
+        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h8M8 14h5m-8 6 3.5-3H18a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v9a2 2 0 001 1.73V20z" /></svg>
+        <span id="missingLogworkStatusDot" class="absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white bg-slate-400"></span>
+      </span>
+      <span id="missingLogworkStatusText" class="max-w-[220px] truncate pr-1 text-left text-xs font-semibold text-slate-700">Chưa kiểm tra</span>
+    </button>
+  </div>
   <div id="missingLogworkModal" class="hidden fixed inset-0 z-[70]" role="presentation">
     <div class="absolute inset-0 bg-slate-900/50" onclick="closeMissingLogworkAlert()"></div>
     <div class="relative mx-auto mt-8 w-[95vw] max-w-5xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="missingLogworkTitle">
@@ -1110,6 +1119,8 @@
     let missingLogworkAlertShownForVisit = {};
     let missingLogworkLoginKeyPromise = null;
     let activeMissingLogworkLoginKey = '';
+    let missingLogworkStatusState = 'hidden';
+    let missingLogworkStatusDetail = '';
 
     document.addEventListener('DOMContentLoaded', function() {
       // Scripts load async, wait for them then init
@@ -1137,6 +1148,7 @@
     function onProjectChange() {
       cachedUsers = null;
       cachedUserQuery = '';
+      markMissingLogworkStatusPending();
     }
 
     // ===== FLATPICKR DATE RANGE =====
@@ -1154,7 +1166,10 @@
         dateFormat: 'd/m/Y',
         maxDate: today,
         onChange: function(selectedDates) {
-          if (selectedDates.length === 2) currentDateRange = getSelectedDateRange();
+          if (selectedDates.length === 2) {
+            currentDateRange = getSelectedDateRange();
+            markMissingLogworkStatusPending();
+          }
         }
       });
     }
@@ -2221,7 +2236,7 @@
         email: user.email || ''
       });
       renderAssigneeTags();
-      if (selectedAssignees.length !== 1) closeMissingLogworkAlert();
+      markMissingLogworkStatusPending();
 
       document.getElementById('assigneeInput').value = preserveInput ? currentInput : '';
       document.getElementById('assigneeDropdown').classList.add('hidden');
@@ -2304,14 +2319,14 @@
       if (index < 0 || index >= selectedAssignees.length) return;
       selectedAssignees.splice(index, 1);
       renderAssigneeTags();
-      closeMissingLogworkAlert();
+      markMissingLogworkStatusPending();
     }
 
     function clearAssignee() {
       document.getElementById('assigneeInput').value = '';
       selectedAssignees = [];
       renderAssigneeTags();
-      closeMissingLogworkAlert();
+      markMissingLogworkStatusPending();
     }
 
     async function initProjectFilter() {
@@ -2541,6 +2556,60 @@
       return String((user && (user.accountId || user.key || user.username || user.id || user.email || user.name)) || '').trim().toLowerCase();
     }
 
+    function setMissingLogworkStatus(state, label, detail) {
+      missingLogworkStatusState = state;
+      missingLogworkStatusDetail = detail || label || '';
+      var wrapper = document.getElementById('missingLogworkStatus');
+      var button = document.getElementById('missingLogworkStatusButton');
+      var dot = document.getElementById('missingLogworkStatusDot');
+      var text = document.getElementById('missingLogworkStatusText');
+      if (!wrapper || !button || !dot || !text) return;
+      if (state === 'hidden') {
+        wrapper.classList.add('hidden');
+        return;
+      }
+
+      var styles = {
+        idle: { button: 'border-slate-200', dot: 'bg-slate-400', text: 'text-slate-700' },
+        checking: { button: 'border-blue-200', dot: 'bg-blue-500 animate-pulse', text: 'text-blue-800' },
+        done: { button: 'border-emerald-200', dot: 'bg-emerald-500', text: 'text-emerald-800' },
+        partial: { button: 'border-amber-200', dot: 'bg-amber-500', text: 'text-amber-800' },
+        error: { button: 'border-red-200', dot: 'bg-red-500', text: 'text-red-800' },
+        ignored: { button: 'border-slate-200', dot: 'bg-slate-400', text: 'text-slate-600' }
+      };
+      var style = styles[state] || styles.idle;
+      button.className = 'flex items-center gap-2 rounded-full border bg-white px-2.5 py-2 shadow-lg transition hover:shadow-xl ' + style.button;
+      dot.className = 'absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full border-2 border-white ' + style.dot;
+      text.className = 'max-w-[220px] truncate pr-1 text-left text-xs font-semibold ' + style.text;
+      text.textContent = label || '';
+      button.title = missingLogworkStatusDetail;
+      wrapper.classList.remove('hidden');
+    }
+
+    function markMissingLogworkStatusPending() {
+      closeMissingLogworkAlert();
+      missingLogworkAlertShownForVisit = {};
+      var tableBody = document.getElementById('missingLogworkTableBody');
+      if (tableBody) tableBody.innerHTML = '';
+      if (!selectedAssignees.length) {
+        setMissingLogworkStatus('hidden', '');
+        return;
+      }
+      setMissingLogworkStatus('idle', 'Chờ tải lại để kiểm tra', 'Đã đổi bộ lọc. Bấm Tải lại để kiểm tra cảnh báo theo lựa chọn mới.');
+    }
+
+    function openMissingLogworkStatus() {
+      if (missingLogworkStatusState === 'checking') return;
+      var tableBody = document.getElementById('missingLogworkTableBody');
+      var modal = document.getElementById('missingLogworkModal');
+      if (tableBody && tableBody.children.length && modal && missingLogworkStatusState !== 'ignored') {
+        modal.classList.remove('hidden');
+        return;
+      }
+      var isError = missingLogworkStatusState === 'error' || missingLogworkStatusState === 'partial';
+      showToast(missingLogworkStatusDetail || 'Chưa có kết quả kiểm tra', isError);
+    }
+
     function getLoggedInMissingLogworkLoginKey() {
       if (!missingLogworkLoginKeyPromise) {
         missingLogworkLoginKeyPromise = fetch('/api/auth/session', { cache: 'no-store' })
@@ -2573,7 +2642,6 @@
     function closeMissingLogworkAlert() {
       var modal = document.getElementById('missingLogworkModal');
       if (modal) modal.classList.add('hidden');
-      activeMissingLogworkLoginKey = '';
     }
 
     function ignoreMissingLogworkAlert() {
@@ -2588,6 +2656,7 @@
         return;
       }
       closeMissingLogworkAlert();
+      setMissingLogworkStatus('ignored', 'Đã tắt cảnh báo', 'Cảnh báo đã được tắt cho tài khoản đang đăng nhập này.');
     }
 
     function addMissingLogworkAuthorUserKey(index, identifier, userKey) {
@@ -2731,14 +2800,17 @@
     async function updateMissingLogworkAlert() {
       if (!selectedAssignees.length) {
         closeMissingLogworkAlert();
+        setMissingLogworkStatus('hidden', '');
         return;
       }
+      setMissingLogworkStatus('checking', 'Đang kiểm tra ' + selectedAssignees.length + ' người…', 'Đang đối chiếu logwork với khoảng ngày tìm kiếm.');
       var searchRange = getSelectedDateRange();
       var projectScope = getSelectedProjectKeys().slice().sort().join(',');
       try {
         var loginKey = await getLoggedInMissingLogworkLoginKey();
         if (isMissingLogworkIgnored(loginKey)) {
           closeMissingLogworkAlert();
+          setMissingLogworkStatus('ignored', 'Đã tắt cảnh báo', 'Cảnh báo đã được tắt cho tài khoản đang đăng nhập này.');
           return;
         }
         var selectionSignature = selectedAssignees.map(getMissingLogworkUserKey).sort().join('|');
@@ -2750,6 +2822,13 @@
         });
         if (!usersToCheck.length) {
           closeMissingLogworkAlert();
+          var priorRows = document.getElementById('missingLogworkTableBody');
+          var priorWarningCount = priorRows ? priorRows.children.length : 0;
+          setMissingLogworkStatus(
+            'done',
+            priorWarningCount ? priorWarningCount + ' người có cảnh báo' : 'Đã kiểm tra · không thiếu ngày',
+            'Đã kiểm tra ' + selectedAssignees.length + ' người trong khoảng ngày đang chọn.'
+          );
           return;
         }
 
@@ -2757,7 +2836,10 @@
         var currentSelectionSignature = selectedAssignees.map(getMissingLogworkUserKey).sort().join('|');
         var currentRange = getSelectedDateRange();
         var currentRangeSignature = currentRange.startDate + '|' + currentRange.endDate + '|' + getSelectedProjectKeys().slice().sort().join(',');
-        if (selectionSignature !== currentSelectionSignature || rangeSignature !== currentRangeSignature) return;
+        if (selectionSignature !== currentSelectionSignature || rangeSignature !== currentRangeSignature) {
+          markMissingLogworkStatusPending();
+          return;
+        }
 
         var rangeEl = document.getElementById('missingLogworkRange');
         var tableBody = document.getElementById('missingLogworkTableBody');
@@ -2801,12 +2883,33 @@
         });
         if (!displayedRows) {
           closeMissingLogworkAlert();
+          var checkedState = results.length < usersToCheck.length ? 'partial' : 'done';
+          var checkedLabel = checkedState === 'partial'
+            ? 'Kiểm tra được ' + results.length + '/' + usersToCheck.length + ' người'
+            : 'Đã kiểm tra · không thiếu ngày';
+          var checkedDetail = checkedState === 'partial'
+            ? 'Một số tài khoản không thể đối chiếu với Jira.'
+            : 'Đã kiểm tra ' + results.length + ' người; không có ngày thiếu logwork trong khoảng này.';
+          setMissingLogworkStatus(checkedState, checkedLabel, checkedDetail);
           return;
         }
         activeMissingLogworkLoginKey = loginKey;
         modal.classList.remove('hidden');
+        var statusState = results.length < usersToCheck.length ? 'partial' : 'done';
+        var statusLabel = statusState === 'partial'
+          ? displayedRows + ' cảnh báo · kiểm tra ' + results.length + '/' + usersToCheck.length
+          : displayedRows + ' người có ngày thiếu';
+        var statusDetail = statusState === 'partial'
+          ? 'Có ' + displayedRows + ' người có ngày thiếu; chỉ đối chiếu được ' + results.length + '/' + usersToCheck.length + ' tài khoản.'
+          : 'Đã kiểm tra ' + results.length + ' người trong khoảng ngày đang chọn. Nhấn để mở lại bảng cảnh báo.';
+        setMissingLogworkStatus(statusState, statusLabel, statusDetail);
       } catch (error) {
         console.warn('[Missing logwork alert] Could not check selected users:', error);
+        closeMissingLogworkAlert();
+        var failedTableBody = document.getElementById('missingLogworkTableBody');
+        if (failedTableBody) failedTableBody.innerHTML = '';
+        var errorMessage = error && error.message ? error.message : 'Không xác định được lỗi khi kiểm tra logwork';
+        setMissingLogworkStatus('error', 'Không kiểm tra được', errorMessage);
       }
     }
 
@@ -3943,7 +4046,13 @@
       var errorEl = document.getElementById('errorState');
       var content = document.getElementById('dashboardContent');
 
-      if (selectedAssignees.length !== 1) closeMissingLogworkAlert();
+      if (selectedAssignees.length) {
+        closeMissingLogworkAlert();
+        setMissingLogworkStatus('checking', 'Đang tải kết quả…', 'Đang tải dữ liệu tìm kiếm trước khi kiểm tra logwork.');
+      } else {
+        closeMissingLogworkAlert();
+        setMissingLogworkStatus('hidden', '');
+      }
 
       loading.classList.remove('hidden');
       if (emptyState) emptyState.classList.add('hidden');
@@ -4010,6 +4119,11 @@
         loading.classList.add('hidden');
         errorEl.classList.remove('hidden');
         document.getElementById('errorMessage').textContent = err.message || 'Lỗi không xác định';
+        if (selectedAssignees.length) {
+          var failedTableBody = document.getElementById('missingLogworkTableBody');
+          if (failedTableBody) failedTableBody.innerHTML = '';
+          setMissingLogworkStatus('error', 'Không tải được dữ liệu', err.message || 'Không thể tải dữ liệu tìm kiếm từ Jira.');
+        }
       }
     }
 
