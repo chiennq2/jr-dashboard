@@ -991,19 +991,26 @@
   <div id="toast" class="fixed bottom-6 right-6 bg-slate-800 text-white px-5 py-3 rounded-xl shadow-lg text-sm font-medium hidden z-50 items-center gap-2"></div>
   <div id="missingLogworkModal" class="hidden fixed inset-0 z-[70]" role="presentation">
     <div class="absolute inset-0 bg-slate-900/50" onclick="closeMissingLogworkAlert()"></div>
-    <div class="relative mx-auto mt-10 w-[92vw] max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="missingLogworkTitle">
+    <div class="relative mx-auto mt-8 w-[95vw] max-w-5xl bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="missingLogworkTitle">
       <div class="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
         <h2 id="missingLogworkTitle" class="font-semibold text-slate-800">Ngày chưa logwork</h2>
         <button type="button" onclick="closeMissingLogworkAlert()" class="text-slate-500 hover:text-slate-700 text-sm font-semibold">Đóng</button>
       </div>
       <div class="p-6">
-        <p class="text-sm text-slate-600">Người được tìm kiếm: <span id="missingLogworkPerson" class="font-semibold text-slate-800"></span></p>
-        <p id="missingLogworkRange" class="mt-1 text-sm text-slate-600"></p>
-        <div class="mt-4 rounded-xl bg-amber-50 border border-amber-200 p-4">
-          <p class="text-sm font-medium text-amber-900">Chưa ghi nhận logwork vào các ngày làm việc sau trong khoảng tìm kiếm (không tính Thứ 7, Chủ nhật):</p>
-          <ul id="missingLogworkDates" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-sm text-amber-900 max-h-48 overflow-y-auto"></ul>
+        <p id="missingLogworkRange" class="text-sm text-slate-600"></p>
+        <div class="mt-4 overflow-auto max-h-[65vh] rounded-xl border border-slate-200">
+          <table class="w-full text-sm">
+            <thead class="sticky top-0 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-600">
+              <tr>
+                <th class="px-4 py-3 min-w-[180px]">Người được tìm kiếm</th>
+                <th class="px-4 py-3">Ngày làm việc chưa logwork</th>
+              </tr>
+            </thead>
+            <tbody id="missingLogworkTableBody" class="divide-y divide-slate-100"></tbody>
+          </table>
         </div>
         <div class="mt-6 flex flex-wrap justify-end gap-2">
+          <p class="mr-auto self-center text-xs text-slate-500">“Bỏ qua về sau” áp dụng cho tài khoản đang đăng nhập này.</p>
           <button type="button" onclick="closeMissingLogworkAlert()" class="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 text-sm font-medium hover:bg-slate-50">Để sau</button>
           <button type="button" onclick="ignoreMissingLogworkAlert()" class="px-4 py-2 rounded-lg bg-slate-800 text-white text-sm font-medium hover:bg-slate-900">Bỏ qua về sau</button>
         </div>
@@ -1055,7 +1062,7 @@
     const PROJECT_KEY = 'BCAC';
     const ALL_PROJECTS_VALUE = 'all';
     const FIELDS = 'summary,status,assignee,created,priority,issuetype,timetracking';
-    const MISSING_LOGWORK_IGNORED_STORAGE_KEY = 'jira_dashboard_missing_logwork_ignored_v1';
+    const MISSING_LOGWORK_IGNORED_STORAGE_KEY = 'jira_dashboard_missing_logwork_ignored_by_login_v1';
 
     let allIssues = [];
     let statusChart = null;
@@ -1101,7 +1108,8 @@
     let odooHydrationPromise = null;
     let odooInitialAutoLoadToken = '';
     let missingLogworkAlertShownForVisit = {};
-    let activeMissingLogworkUserKey = '';
+    let missingLogworkLoginKeyPromise = null;
+    let activeMissingLogworkLoginKey = '';
 
     document.addEventListener('DOMContentLoaded', function() {
       // Scripts load async, wait for them then init
@@ -2533,10 +2541,30 @@
       return String((user && (user.accountId || user.key || user.username || user.id || user.email || user.name)) || '').trim().toLowerCase();
     }
 
-    function isMissingLogworkIgnored(userKey) {
+    function getLoggedInMissingLogworkLoginKey() {
+      if (!missingLogworkLoginKeyPromise) {
+        missingLogworkLoginKeyPromise = fetch('/api/auth/session', { cache: 'no-store' })
+          .then(function(response) {
+            if (!response.ok) throw new Error('Không lấy được tài khoản đang đăng nhập');
+            return response.json();
+          })
+          .then(function(session) {
+            var email = session && session.user && session.user.email;
+            if (!email) throw new Error('Phiên đăng nhập không có email tài khoản');
+            return String(email).trim().toLowerCase();
+          })
+          .catch(function(error) {
+            missingLogworkLoginKeyPromise = null;
+            throw error;
+          });
+      }
+      return missingLogworkLoginKeyPromise;
+    }
+
+    function isMissingLogworkIgnored(loginKey) {
       try {
         var state = JSON.parse(window.localStorage.getItem(MISSING_LOGWORK_IGNORED_STORAGE_KEY) || '{}');
-        return Boolean(state && state[userKey]);
+        return Boolean(state && state[loginKey]);
       } catch (e) {
         return false;
       }
@@ -2545,34 +2573,51 @@
     function closeMissingLogworkAlert() {
       var modal = document.getElementById('missingLogworkModal');
       if (modal) modal.classList.add('hidden');
-      activeMissingLogworkUserKey = '';
+      activeMissingLogworkLoginKey = '';
     }
 
     function ignoreMissingLogworkAlert() {
-      if (!activeMissingLogworkUserKey) return;
+      if (!activeMissingLogworkLoginKey) return;
       try {
         var state = JSON.parse(window.localStorage.getItem(MISSING_LOGWORK_IGNORED_STORAGE_KEY) || '{}');
         if (!state || typeof state !== 'object') state = {};
-        state[activeMissingLogworkUserKey] = true;
+        state[activeMissingLogworkLoginKey] = true;
         window.localStorage.setItem(MISSING_LOGWORK_IGNORED_STORAGE_KEY, JSON.stringify(state));
       } catch (e) {
-        // Keep the alert dismissible if browser storage is unavailable.
+        showToast('Không lưu được lựa chọn bỏ qua cảnh báo', true);
+        return;
       }
       closeMissingLogworkAlert();
     }
 
-    function missingLogworkAuthorMatches(author, user) {
-      if (!author || !user) return false;
-      var expected = [user.accountId, user.key, user.username, user.id, user.email, user.name]
-        .map(function(value) { return String(value || '').trim().toLowerCase(); })
-        .filter(Boolean);
-      var actual = [author.accountId, author.key, author.name, author.emailAddress, author.displayName]
-        .map(function(value) { return String(value || '').trim().toLowerCase(); })
-        .filter(Boolean);
-      return actual.some(function(value) { return expected.indexOf(value) >= 0; });
+    function addMissingLogworkAuthorUserKey(index, identifier, userKey) {
+      var normalized = String(identifier || '').trim().toLowerCase();
+      if (!normalized) return;
+      if (!index[normalized]) index[normalized] = {};
+      index[normalized][userKey] = true;
     }
 
-    async function fetchMissingLogworkDates(user, range) {
+    function findMissingLogworkAuthorUserKeys(author, strongIndex, weakIndex) {
+      if (!author) return [];
+      var matches = {};
+      [author.accountId, author.key, author.name].forEach(function(identifier) {
+        var users = strongIndex[String(identifier || '').trim().toLowerCase()] || {};
+        Object.keys(users).forEach(function(userKey) { matches[userKey] = true; });
+      });
+      if (!Object.keys(matches).length) {
+        [author.emailAddress, author.displayName].forEach(function(identifier) {
+          var users = weakIndex[String(identifier || '').trim().toLowerCase()] || {};
+          Object.keys(users).forEach(function(userKey) { matches[userKey] = true; });
+        });
+      }
+      return Object.keys(matches);
+    }
+
+    function quoteMissingLogworkJqlValue(value) {
+      return '"' + String(value || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+    }
+
+    async function fetchMissingLogworkDates(users, range) {
       var startDate = String((range || {}).startDate || '');
       var endDate = String((range || {}).endDate || '');
       var rangeStart = parseIsoDateOnly(startDate);
@@ -2580,33 +2625,77 @@
       if (!rangeStart || !rangeEnd || rangeStart > rangeEnd) {
         throw new Error('Khoảng ngày tìm kiếm không hợp lệ');
       }
-      var identifiers = [user.accountId, user.key, user.username, user.id]
-        .map(function(value) { return String(value || '').trim(); })
-        .filter(Boolean)
-        .filter(function(value, index, values) { return values.indexOf(value) === index; });
+
+      var strongIndex = {};
+      var weakIndex = {};
+      var identifiers = [];
+      var identifierSet = {};
+      var queryCoverage = {};
+      users.forEach(function(user) {
+        var userKey = getMissingLogworkUserKey(user);
+        [user.accountId, user.key, user.username, user.id].forEach(function(identifier) {
+          var normalized = String(identifier || '').trim();
+          if (!normalized) return;
+          addMissingLogworkAuthorUserKey(strongIndex, normalized, userKey);
+          var normalizedKey = normalized.toLowerCase();
+          if (!identifierSet[normalizedKey]) {
+            identifierSet[normalizedKey] = true;
+            identifiers.push(normalized);
+          }
+        });
+        [user.email, user.name].forEach(function(identifier) {
+          addMissingLogworkAuthorUserKey(weakIndex, identifier, userKey);
+        });
+      });
       if (!identifiers.length) throw new Error('Không xác định được tài khoản Jira của người được tìm kiếm');
+      var markQueryCoverage = function(values) {
+        values.forEach(function(identifier) {
+          var coveredUsers = strongIndex[String(identifier || '').trim().toLowerCase()] || {};
+          Object.keys(coveredUsers).forEach(function(userKey) { queryCoverage[userKey] = true; });
+        });
+      };
 
       var projectPrefix = buildProjectJqlPrefix();
       var issuesByKey = {};
       var successfulQueries = 0;
       var lastQueryError = null;
-      for (var qi = 0; qi < identifiers.length; qi++) {
-        var jql = projectPrefix + 'worklogAuthor = "' + String(identifiers[qi]).replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"'
+      var queryChunkSize = 25;
+      for (var qi = 0; qi < identifiers.length; qi += queryChunkSize) {
+        var chunk = identifiers.slice(qi, qi + queryChunkSize);
+        var jql = projectPrefix + 'worklogAuthor in (' + chunk.map(quoteMissingLogworkJqlValue).join(',') + ')'
           + ' AND worklogDate >= "' + startDate + '" AND worklogDate <= "' + endDate + '"';
         try {
           var issues = await fetchAllIssues(jql);
           successfulQueries++;
+          markQueryCoverage(chunk);
           issues.forEach(function(issue) {
             if (issue && issue.key) issuesByKey[issue.key] = issue;
           });
         } catch (error) {
           lastQueryError = error;
+          for (var ci = 0; ci < chunk.length; ci++) {
+            var fallbackJql = projectPrefix + 'worklogAuthor = ' + quoteMissingLogworkJqlValue(chunk[ci])
+              + ' AND worklogDate >= "' + startDate + '" AND worklogDate <= "' + endDate + '"';
+            try {
+              var fallbackIssues = await fetchAllIssues(fallbackJql);
+              successfulQueries++;
+              markQueryCoverage([chunk[ci]]);
+              fallbackIssues.forEach(function(issue) {
+                if (issue && issue.key) issuesByKey[issue.key] = issue;
+              });
+            } catch (fallbackError) {
+              lastQueryError = fallbackError;
+            }
+          }
         }
       }
       if (!successfulQueries) throw lastQueryError || new Error('Không thể tải logwork từ Jira');
 
+      var checkedUsers = users.filter(function(user) { return Boolean(queryCoverage[getMissingLogworkUserKey(user)]); });
+      if (!checkedUsers.length) throw lastQueryError || new Error('Không thể xác định tài khoản Jira để kiểm tra logwork');
       var issuesToCheck = Object.keys(issuesByKey).map(function(key) { return issuesByKey[key]; });
-      var loggedDates = {};
+      var loggedDatesByUser = {};
+      checkedUsers.forEach(function(user) { loggedDatesByUser[getMissingLogworkUserKey(user)] = {}; });
       var batchSize = 10;
       for (var bi = 0; bi < issuesToCheck.length; bi += batchSize) {
         var batch = issuesToCheck.slice(bi, bi + batchSize);
@@ -2615,68 +2704,109 @@
         }));
         batchResults.forEach(function(result) {
           (result.worklogs || []).forEach(function(worklog) {
-            if (!missingLogworkAuthorMatches(worklog.author, user) || !worklog.started) return;
+            if (!worklog.started) return;
             var date = parseIsoDateOnly(worklog.started);
             if (!date || !isWeekday(date)) return;
             var dateKey = String(worklog.started).slice(0, 10);
-            if (dateKey >= startDate && dateKey <= endDate) loggedDates[dateKey] = true;
+            if (dateKey < startDate || dateKey > endDate) return;
+            findMissingLogworkAuthorUserKeys(worklog.author, strongIndex, weakIndex).forEach(function(userKey) {
+              if (loggedDatesByUser[userKey]) loggedDatesByUser[userKey][dateKey] = true;
+            });
           });
         });
       }
 
-      var missingDates = [];
-      for (var day = new Date(rangeStart); day <= rangeEnd; day.setDate(day.getDate() + 1)) {
-        if (!isWeekday(day)) continue;
-        var dayKey = toJiraDate(day);
-        if (!loggedDates[dayKey]) missingDates.push(dayKey);
-      }
-      return { missingDates: missingDates, startDate: startDate, endDate: endDate };
+      return checkedUsers.map(function(user) {
+        var userKey = getMissingLogworkUserKey(user);
+        var missingDates = [];
+        for (var day = new Date(rangeStart); day <= rangeEnd; day.setDate(day.getDate() + 1)) {
+          if (!isWeekday(day)) continue;
+          var dayKey = toJiraDate(day);
+          if (!loggedDatesByUser[userKey][dayKey]) missingDates.push(dayKey);
+        }
+        return { user: user, userKey: userKey, missingDates: missingDates };
+      });
     }
 
     async function updateMissingLogworkAlert() {
-      if (selectedAssignees.length !== 1) {
+      if (!selectedAssignees.length) {
         closeMissingLogworkAlert();
         return;
       }
-      var user = selectedAssignees[0];
-      var userKey = getMissingLogworkUserKey(user);
       var searchRange = getSelectedDateRange();
       var projectScope = getSelectedProjectKeys().slice().sort().join(',');
-      var visitAlertKey = userKey + '|' + searchRange.startDate + '|' + searchRange.endDate + '|' + projectScope;
-      if (!userKey || isMissingLogworkIgnored(userKey) || missingLogworkAlertShownForVisit[visitAlertKey]) {
-        closeMissingLogworkAlert();
-        return;
-      }
-
       try {
-        var result = await fetchMissingLogworkDates(user, searchRange);
-        if (!result.missingDates.length) return;
-        var personEl = document.getElementById('missingLogworkPerson');
-        var rangeEl = document.getElementById('missingLogworkRange');
-        var datesEl = document.getElementById('missingLogworkDates');
-        var modal = document.getElementById('missingLogworkModal');
-        if (!personEl || !rangeEl || !datesEl || !modal) return;
+        var loginKey = await getLoggedInMissingLogworkLoginKey();
+        if (isMissingLogworkIgnored(loginKey)) {
+          closeMissingLogworkAlert();
+          return;
+        }
+        var selectionSignature = selectedAssignees.map(getMissingLogworkUserKey).sort().join('|');
+        var rangeSignature = searchRange.startDate + '|' + searchRange.endDate + '|' + projectScope;
+        var usersToCheck = selectedAssignees.filter(function(user) {
+          var userKey = getMissingLogworkUserKey(user);
+          var visitAlertKey = userKey + '|' + rangeSignature + '|' + selectionSignature;
+          return userKey && !missingLogworkAlertShownForVisit[visitAlertKey];
+        });
+        if (!usersToCheck.length) {
+          closeMissingLogworkAlert();
+          return;
+        }
 
-        personEl.textContent = user.name || user.username || user.key || user.id;
-        var rangeStart = parseIsoDateOnly(result.startDate);
-        var rangeEnd = parseIsoDateOnly(result.endDate);
+        var results = await fetchMissingLogworkDates(usersToCheck, searchRange);
+        var currentSelectionSignature = selectedAssignees.map(getMissingLogworkUserKey).sort().join('|');
+        var currentRange = getSelectedDateRange();
+        var currentRangeSignature = currentRange.startDate + '|' + currentRange.endDate + '|' + getSelectedProjectKeys().slice().sort().join(',');
+        if (selectionSignature !== currentSelectionSignature || rangeSignature !== currentRangeSignature) return;
+
+        var rangeEl = document.getElementById('missingLogworkRange');
+        var tableBody = document.getElementById('missingLogworkTableBody');
+        var modal = document.getElementById('missingLogworkModal');
+        if (!rangeEl || !tableBody || !modal) return;
+
+        var rangeStart = parseIsoDateOnly(searchRange.startDate);
+        var rangeEnd = parseIsoDateOnly(searchRange.endDate);
         var formatRangeDate = function(date) {
           return date ? date.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit', year: 'numeric' }) : '';
         };
         rangeEl.textContent = 'Khoảng ngày: ' + formatRangeDate(rangeStart) + ' – ' + formatRangeDate(rangeEnd);
-        datesEl.innerHTML = '';
-        result.missingDates.forEach(function(dateKey) {
-          var date = parseIsoDateOnly(dateKey);
-          var label = date ? date.toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit' }) : dateKey;
-          var item = document.createElement('li');
-          item.textContent = label.charAt(0).toUpperCase() + label.slice(1);
-          datesEl.appendChild(item);
+        tableBody.innerHTML = '';
+        var displayedRows = 0;
+        results.forEach(function(result) {
+          var visitAlertKey = result.userKey + '|' + rangeSignature + '|' + selectionSignature;
+          missingLogworkAlertShownForVisit[visitAlertKey] = true;
+          if (!result.missingDates.length) return;
+
+          var row = document.createElement('tr');
+          var nameCell = document.createElement('td');
+          nameCell.className = 'px-4 py-3 align-top font-medium text-slate-800';
+          nameCell.textContent = result.user.name || result.user.username || result.user.key || result.user.id;
+
+          var datesCell = document.createElement('td');
+          datesCell.className = 'px-4 py-3 align-top';
+          var dateList = document.createElement('ul');
+          dateList.className = 'grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-amber-900 max-h-40 overflow-y-auto';
+          result.missingDates.forEach(function(dateKey) {
+            var date = parseIsoDateOnly(dateKey);
+            var label = date ? date.toLocaleDateString('vi-VN', { weekday: 'long', day: '2-digit', month: '2-digit' }) : dateKey;
+            var item = document.createElement('li');
+            item.textContent = label.charAt(0).toUpperCase() + label.slice(1);
+            dateList.appendChild(item);
+          });
+          datesCell.appendChild(dateList);
+          row.appendChild(nameCell);
+          row.appendChild(datesCell);
+          tableBody.appendChild(row);
+          displayedRows++;
         });
-        missingLogworkAlertShownForVisit[visitAlertKey] = true;
-        activeMissingLogworkUserKey = userKey;
+        if (!displayedRows) {
+          closeMissingLogworkAlert();
+          return;
+        }
+        activeMissingLogworkLoginKey = loginKey;
         modal.classList.remove('hidden');
       } catch (error) {
-        console.warn('[Missing logwork alert] Could not check selected user:', error);
+        console.warn('[Missing logwork alert] Could not check selected users:', error);
       }
     }
 
