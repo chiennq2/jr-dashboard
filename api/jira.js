@@ -80,6 +80,9 @@ module.exports = async (req, res) => {
       upstreamRes.on('end', () => {
         res.status(upstreamRes.statusCode || 502);
         res.setHeader('Content-Type', upstreamRes.headers['content-type'] || 'application/json');
+        if (upstreamRes.headers['retry-after']) {
+          res.setHeader('Retry-After', upstreamRes.headers['retry-after']);
+        }
         res.send(body);
       });
     }

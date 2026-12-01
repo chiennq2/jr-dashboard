@@ -449,9 +449,11 @@ async function handleJiraProxy(req, res) {
     let body = '';
     proxyRes.on('data', chunk => body += chunk);
     proxyRes.on('end', () => {
-      res.writeHead(proxyRes.statusCode, {
+      const responseHeaders = {
         'Content-Type': proxyRes.headers['content-type'] || 'application/json'
-      });
+      };
+      if (proxyRes.headers['retry-after']) responseHeaders['Retry-After'] = proxyRes.headers['retry-after'];
+      res.writeHead(proxyRes.statusCode, responseHeaders);
       res.end(body);
     });
   });
